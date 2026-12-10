@@ -329,7 +329,11 @@ internal class ConnectionMonitor {
     @Atomic var connectionStatus: ConnectionStatus = .unknown
     
     init() {
-        self.timer = QueueTimer(interval: 300, immediate: true) { [weak self] in
+        // Off the main queue: SCNetworkReachabilityGetFlags is synchronous and can block for a long
+        // time while the network stack is busy, e.g. right after the device boots. On the main
+        // queue that delays the host app's first frame until the launch watchdog kills it.
+        self.timer = QueueTimer(interval: 300, immediate: true,
+                                queue: DispatchQueue(label: "com.segment.connectionMonitor", qos: .utility)) { [weak self] in
             guard let self else { return }
             self.check()
         }
