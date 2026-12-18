@@ -41,6 +41,35 @@ class DirectoryStore_Hardening_Tests: XCTestCase {
             .removePersistentDomain(forName: "com.segment.storage.hardening-test")
     }
 
+    // MARK: - Header-only files
+
+    /// The app is killed after the header is written but before the first event.
+    func testHeaderOnlyFileFromEarlierLaunchProducesValidBatch() throws {
+        let fileURL = storageURL.appendingPathComponent("0-segment-events")
+        try "{ \"batch\": [\n".write(to: fileURL, atomically: true, encoding: .utf8)
+
+        store.append(data: TrackEvent(event: "First", properties: nil))
+        store.append(data: TrackEvent(event: "Second", properties: nil))
+
+        try assertBatch(contains: ["First", "Second"])
+    }
+
+    /// The header is written but the first event write does not happen.
+    func testHeaderOnlyOpenFileProducesValidBatch() throws {
+        store.startFileIfNeeded()
+
+        store.append(data: TrackEvent(event: "First", properties: nil))
+
+        try assertBatch(contains: ["First"])
+    }
+
+    private func assertBatch(contains events: [String]) throws {
+        let file = try XCTUnwrap(store.fetch(count: nil, maxBytes: nil)?.dataFiles?.first)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let batch = try XCTUnwrap(json["batch"] as? [[String: Any]])
+        XCTAssertEqual(batch.compactMap { $0["event"] as? String }, events)
+    }
+
     // MARK: - Crash Recovery
 
     /// Simulates a crash after finishFile() wrote the closing bracket but before
