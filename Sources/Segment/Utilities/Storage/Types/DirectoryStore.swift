@@ -44,8 +44,11 @@ public class DirectoryStore: DataStore {
     }
     
     static let tempExtension = "temp"
+    private static let batchHeader = "{ \"batch\": ["
     internal let config: Configuration
     internal var writer: LineStreamWriter? = nil
+    // Whether the working file already holds an event, so the next one needs a comma.
+    private var needsComma = false
     internal let userDefaults: UserDefaults
     
     public required init(configuration: Configuration) {
@@ -60,7 +63,7 @@ public class DirectoryStore: DataStore {
     }
     
     public func append(data: RawEvent) {
-        let started = startFileIfNeeded()
+        startFileIfNeeded()
         guard let writer else { return }
         
         let line = data.toString()
@@ -75,11 +78,8 @@ public class DirectoryStore: DataStore {
         }
         
         do {
-            if started {
-                try writer.writeLine(line)
-            } else {
-                try writer.writeLine("," + line)
-            }
+            try writer.writeLine(needsComma ? "," + line : line)
+            needsComma = true
         } catch {
             print(error)
         }
@@ -149,35 +149,43 @@ extension DirectoryStore {
     }
     
     @inline(__always)
-    func startFileIfNeeded() -> Bool {
-        guard writer == nil else { return false }
+    func startFileIfNeeded() {
+        guard writer == nil else { return }
         let index = getIndex()
         let fileURL = config.storageLocation.appendingPathComponent("\(index)-\(config.baseFilename)")
         writer = LineStreamWriter(url: fileURL)
         if let writer, writer.bytesWritten == 0 {
             // Brand new file, write the batch header.
-            let contents = "{ \"batch\": ["
-            try? writer.writeLine(contents)
-            return true
+            try? writer.writeLine(Self.batchHeader)
+            needsComma = false
+            return
         }
         // File exists with content. Check if it was already finalized — this can happen
         // if the app was killed after finishFile() wrote the closing bracket but before
         // the rename to .temp succeeded. Appending to a finalized file corrupts the batch.
-        if isFinalized(url: fileURL) {
+        let lastLine = lastLine(url: fileURL)
+        if isFinalized(lastLine: lastLine) {
             self.writer = nil
             incrementIndex()
-            return startFileIfNeeded()
+            startFileIfNeeded()
+            return
         }
-        return false
+        // The file may hold only the header, if the app was killed or the write failed
+        // before the first event was stored.
+        needsComma = lastLine != Self.batchHeader
     }
 
-    func isFinalized(url: URL) -> Bool {
-        guard let reader = LineStreamReader(url: url) else { return false }
+    func isFinalized(lastLine: String?) -> Bool {
+        return lastLine?.contains("\"sentAt\"") == true
+    }
+
+    func lastLine(url: URL) -> String? {
+        guard let reader = LineStreamReader(url: url) else { return nil }
         var lastLine: String? = nil
         while let line = reader.readLine() {
             if !line.isEmpty { lastLine = line }
         }
-        return lastLine?.contains("\"sentAt\"") == true
+        return lastLine
     }
     
     func finishFile() {
